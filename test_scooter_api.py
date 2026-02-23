@@ -2,16 +2,22 @@ import pytest
 import requests
 import allure
 import json
-import string
-import random
-from helpers import BASE_URL, register_new_courier_and_return_login_password
-
-
-def generate_random_string(length):
-    letters = string.ascii_lowercase
-    return ''.join(random.choice(letters) for _ in range(length))
+from helpers import generate_random_string
+from urls import CREATE_COURIER_URL, LOGIN_COURIER_URL, ORDERS_URL
 
 HEADERS = {"Content-Type": "application/json"}
+
+@pytest.fixture
+@allure.step('Предусловие: Создание нового курьера')
+def create_courier():
+    payload = {
+        "login": generate_random_string(10),
+        "password": generate_random_string(10),
+        "firstName": generate_random_string(10)
+    }
+   
+    requests.post(CREATE_COURIER_URL, data=json.dumps(payload), headers=HEADERS)
+    return payload
 
 @allure.feature('Создание курьера')
 class TestCreateCourier:
@@ -23,55 +29,71 @@ class TestCreateCourier:
             "password": generate_random_string(10),
             "firstName": generate_random_string(10)
         }
-       
-        response = requests.post(f'{BASE_URL}/api/v1/courier', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 201
-        assert response.json() == {"ok": True}
+        with allure.step('Отправляем POST-запрос на создание курьера'):
+            response = requests.post(CREATE_COURIER_URL, data=json.dumps(payload), headers=HEADERS)
+            
+        with allure.step('Проверяем, что код ответа 201 и тело содержит {"ok": True}'):
+            assert response.status_code == 201
+            assert response.json() == {"ok": True}
 
     @allure.title('Ошибка при создании двух одинаковых курьеров')
-    def test_create_duplicate_courier_fails(self):
+    def test_create_duplicate_courier_fails(self, create_courier): 
+        with allure.step('Пытаемся создать дубль курьера с теми же данными'):
+            response_duplicate = requests.post(CREATE_COURIER_URL, data=json.dumps(create_courier), headers=HEADERS)
+            
+        with allure.step('Проверяем, что вернулась ошибка 409 и правильное сообщение'):
+            assert response_duplicate.status_code == 409
+            assert response_duplicate.json().get("message") == "Этот логин уже используется. Попробуйте другой."
+
+    @allure.title('Ошибка при создании курьера без обязательного поля')
+    @pytest.mark.parametrize("missing_field", ["login", "password"])
+    def test_create_courier_missing_field_fails(self, missing_field):
         payload = {
             "login": generate_random_string(10),
             "password": generate_random_string(10),
             "firstName": generate_random_string(10)
         }
-   
-        requests.post(f'{BASE_URL}/api/v1/courier', data=json.dumps(payload), headers=HEADERS)
-    
-        response = requests.post(f'{BASE_URL}/api/v1/courier', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 409
-        assert "Этот логин уже используется" in response.text
-
-    @allure.title('Ошибка при создании курьера без обязательного поля')
-    def test_create_courier_missing_field_fails(self):
-       
-        payload = {"login": generate_random_string(10)}
-        response = requests.post(f'{BASE_URL}/api/v1/courier', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 400
-        assert "Недостаточно данных для создания учетной записи" in response.text
+        del payload[missing_field]
+        
+        with allure.step(f'Отправляем запрос на создание курьера без поля: {missing_field}'):
+            response = requests.post(CREATE_COURIER_URL, data=json.dumps(payload), headers=HEADERS)
+            
+        with allure.step('Проверяем код ошибки 400 и сообщение'):
+            assert response.status_code == 400
+            assert response.json().get("message") == "Недостаточно данных для создания учетной записи"
 
 
 @allure.feature('Логин курьера')
 class TestLoginCourier:
 
     @allure.title('Успешная авторизация')
-    def test_login_courier_success(self):
-        courier_data = register_new_courier_and_return_login_password()
-        payload = {
-            "login": courier_data[0],
-            "password": courier_data[1]
-        }
-        response = requests.post(f'{BASE_URL}/api/v1/courier/login', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 200
-        assert "id" in response.json()
+    def test_login_courier_success(self, create_courier):
+        with allure.step('Отправляем запрос на авторизацию курьера'):
+            login_payload = {
+                "login": create_courier["login"],
+                "password": create_courier["password"]
+            }
+            response = requests.post(LOGIN_COURIER_URL, data=json.dumps(login_payload), headers=HEADERS)
+            
+        with allure.step('Проверяем код ответа 200 и возвращение id'):
+            assert response.status_code == 200
+            assert "id" in response.json()
 
-    @allure.title('Ошибка авторизации при отсутствии поля')
-    def test_login_missing_field_fails(self):
-        payload = {"login": generate_random_string(10)}
-        response = requests.post(f'{BASE_URL}/api/v1/courier/login', data=json.dumps(payload), headers=HEADERS)
+    @allure.title('Ошибка авторизации при отсутствии обязательного поля')
+    @pytest.mark.parametrize("missing_field", ["login", "password"])
+    def test_login_missing_field_fails(self, missing_field):
+        payload = {
+            "login": generate_random_string(10),
+            "password": generate_random_string(10)
+        }
+        del payload[missing_field]
         
-        # Добавляем проверку на 504, так как это особенность данного API
-        assert response.status_code == 400 or response.status_code == 504
+        with allure.step(f'Отправляем запрос на логин без поля: {missing_field}'):
+            response = requests.post(LOGIN_COURIER_URL, data=json.dumps(payload), headers=HEADERS)
+            
+        with allure.step('Проверяем код ошибки 400 и сообщение'):
+            assert response.status_code == 400
+            assert response.json().get("message") == "Недостаточно данных для входа"
 
     @allure.title('Ошибка при авторизации под несуществующим пользователем')
     def test_login_wrong_credentials_fails(self):
@@ -79,8 +101,12 @@ class TestLoginCourier:
             "login": generate_random_string(20),
             "password": generate_random_string(20)
         }
-        response = requests.post(f'{BASE_URL}/api/v1/courier/login', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 404
+        with allure.step('Отправляем запрос на логин с несуществующими данными'):
+            response = requests.post(LOGIN_COURIER_URL, data=json.dumps(payload), headers=HEADERS)
+            
+        with allure.step('Проверяем код ошибки 404 и текст сообщения'):
+            assert response.status_code == 404
+            assert response.json().get("message") == "Учетная запись не найдена"
 
 
 @allure.feature('Создание заказа')
@@ -105,10 +131,12 @@ class TestCreateOrder:
             "comment": "Saske!",
             "color": colors
         }
-
-        response = requests.post(f'{BASE_URL}/api/v1/orders', data=json.dumps(payload), headers=HEADERS)
-        assert response.status_code == 201
-        assert "track" in response.json()
+        with allure.step(f'Отправляем запрос на создание заказа с цветом: {colors}'):
+            response = requests.post(ORDERS_URL, data=json.dumps(payload), headers=HEADERS)
+            
+        with allure.step('Проверяем код ответа 201 и наличие track в теле ответа'):
+            assert response.status_code == 201
+            assert "track" in response.json()
 
 
 @allure.feature('Список заказов')
@@ -116,6 +144,9 @@ class TestOrderList:
 
     @allure.title('Получение списка заказов')
     def test_get_orders_list(self):
-        response = requests.get(f'{BASE_URL}/api/v1/orders')
-        assert response.status_code == 200
-        assert isinstance(response.json().get("orders"), list)
+        with allure.step('Отправляем GET-запрос на получение списка заказов'):
+            response = requests.get(ORDERS_URL)
+            
+        with allure.step('Проверяем код ответа 200 и что orders является списком'):
+            assert response.status_code == 200
+            assert isinstance(response.json().get("orders"), list)
